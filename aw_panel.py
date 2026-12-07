@@ -69,7 +69,7 @@ ALLOWED = {"sell", "unlist", "equip", "unequip", "stash", "unstash", "salvage", 
 SHOP_RECIPES = [("recipe_stew",150),("recipe_pie",150),("recipe_veggie_soup",150),("recipe_skewer",150),("recipe_meat_pie",500),("recipe_bone_broth",500),("recipe_hunter_sandwich",150),("recipe_bread_soup",150),("recipe_corn_wrap",150),("recipe_herb_loaf",500),("recipe_frost_bread",500),("recipe_marrow_bread",500),("recipe_rations",1000)]
 SHOP_GOODS = [("wheat_seed",2.5),("carrot_seed",3),("corn_seed",5),("pumpkin_seed",6),("herb",3)]
 SHOP_ITEMS = {k for k,_ in SHOP_RECIPES} | {k for k,_ in SHOP_GOODS}
-FOODS = {"carrot": 15, "carrots": 15, "corn": 20, "roast": 25, "pumpkin": 30, "pumpkins": 30, "bread": 40, "corn_cake": 45, "corncake": 45, "stew": 60, "pie": 70}  # 生肉不能直接吃（需烤成 roast）  # 2026-11-20 喂食
+FOODS = {"carrot": 15, "carrots": 15, "corn": 20, "roast": 25, "pumpkin": 30, "pumpkins": 30, "bread": 40, "corn_cake": 45, "corncake": 45, "stew": 60, "pie": 70, "bandage": 0, "gel_bandage": 0}  # 生肉不能直接吃（需烤成 roast）  # 2026-11-20 喂食
 
 def api(acct, method, path, body=None):
     data = json.dumps(body).encode() if body is not None else None
@@ -218,6 +218,7 @@ def slim_me(m):
 TCAT = [{'id': 'sharp', 'path': 'hunt', 'opens_at': 0, 'max': 5, 'name': 'Keen Edge', 'name_zh': '锋锐', 'does_zh': '每级伤害 +3%'}, {'id': 'tough', 'path': 'hunt', 'opens_at': 5, 'max': 5, 'name': 'Thick Hide', 'name_zh': '坚毅', 'does_zh': '每级生命上限 +12'}, {'id': 'hawk', 'path': 'hunt', 'opens_at': 10, 'max': 5, 'name': 'Hawk Eye', 'name_zh': '鹰目', 'does_zh': '每级暴击率 +1%'}, {'id': 'slayer', 'path': 'hunt', 'opens_at': 15, 'max': 5, 'name': 'Champion Slayer', 'name_zh': '屠精', 'does_zh': '每级对精英、守卫和首领伤害 +6%'}, {'id': 'bounty', 'path': 'gather', 'opens_at': 0, 'max': 5, 'name': 'Full Hands', 'name_zh': '丰收手', 'does_zh': '每级采集力 +4'}, {'id': 'stride', 'path': 'gather', 'opens_at': 5, 'max': 5, 'name': 'Trailwise', 'name_zh': '疾行', 'does_zh': '每级移动力 +3'}, {'id': 'green', 'path': 'gather', 'opens_at': 10, 'max': 5, 'name': 'Green Thumb', 'name_zh': '农艺', 'does_zh': '每级丰收力 +5'}, {'id': 'prospector', 'path': 'gather', 'opens_at': 15, 'max': 5, 'name': 'Prospector', 'name_zh': '探矿', 'does_zh': '每级矿石产量 +8%'}, {'id': 'mason', 'path': 'build', 'opens_at': 0, 'max': 5, 'name': 'Mason', 'name_zh': '巧匠', 'does_zh': '每级建造速度 +5%'}, {'id': 'thrift', 'path': 'build', 'opens_at': 5, 'max': 5, 'name': 'Thrift', 'name_zh': '节俭', 'does_zh': '每级修理花费 −5%'}, {'id': 'salvager', 'path': 'build', 'opens_at': 10, 'max': 5, 'name': 'Salvager', 'name_zh': '拆解', 'does_zh': '每级分解时 10% 几率多得 1 个灵晶'}, {'id': 'artisan', 'path': 'build', 'opens_at': 15, 'max': 5, 'name': 'Artisan', 'name_zh': '名匠', 'does_zh': '每级打造的装备等级 +1'}]
 _DR = {}
 _TREE = None
+_HTREE = None
 _TC = {}
 def tribe_coins(acct, tag):
     import time as _t
@@ -359,8 +360,11 @@ class H(BaseHTTPRequestHandler):
             c, d = api(acct, "GET", "/world/me" + ("?unit=" + un if un else ""))
             if c != 200: return self.send(c or 502, d)
             m = d.get("me", {}); o = {"hero": m.get("talents") or {}, "name": m.get("name")}
-            have = {t.get("id"): t for t in (o["hero"].get("talents") or [])}  # with no points the game lists only ranks taken; fill the full tree
-            o["hero"]["talents"] = [dict(c, **{k: v for k, v in (have.get(c["id"]) or {"rank": 0}).items() if k in ("rank", "max", "opens_at")}) for c in TCAT]
+            global _HTREE  # 2026-12-07 天赋焕新：网状天赋树（/world/talents），缓存 1 小时
+            if not _HTREE or _HTREE[0] < __import__("time").time() - 3600:
+                c4, d4 = api(acct, "GET", "/world/talents")
+                if c4 == 200 and d4.get("nodes"): _HTREE = (__import__("time").time(), {k: d4.get(k) for k in ("nodes", "edges", "attr", "regions", "roads", "refund")})
+            o["htree"] = _HTREE[1] if _HTREE else {}
             if not un:
                 c2, d2 = api(acct, "POST", "/world/act", {"action": "abyss", "do": "talents"}); o["abyss"] = (d2 or {}).get("talents") or {} if c2 == 200 else {}
                 op = [x.get("cost") or 0 for x in (o["abyss"].get("open") or [])]; o["abyss_can"] = bool(op) and (o["abyss"].get("cinder") or 0) >= min(op)
@@ -549,7 +553,17 @@ class H(BaseHTTPRequestHandler):
             if body.get("action") == "abyss" and body.get("do") not in ("claim", "talent", "mastery"): return self.send(400, {"error": "只允许领取深渊箱和深渊天赋"})
             if body.get("action") == "abyss" and body.get("do") == "talent" and not isinstance(body.get("node"), str): return self.send(400, {"error": "bad node"})
             if body.get("action") == "abyss" and body.get("do") == "mastery" and (not isinstance(body.get("node"), str) or body.get("pick") not in (0, 1, 2)): return self.send(400, {"error": "bad pick"})
-            if body.get("action") == "talent" and (not isinstance(body.get("talent"), str) or body.get("points", 1) not in (1, 2, 3, 4, 5)): return self.send(400, {"error": "bad talent"})
+            if body.get("action") == "talent":  # 2026-12-07 新天赋树：node / to / attr / take_back / reset（只用符文尘）
+                jb = j.get("body") or {}; ids_ok = lambda v: isinstance(v, str) and 0 < len(v) < 40
+                tb = {"action": "talent", **({"unit": body["unit"]} if "unit" in body else {})}
+                if "node" in jb and (ids_ok(jb["node"]) or (isinstance(jb["node"], list) and 0 < len(jb["node"]) <= 30 and all(ids_ok(x) for x in jb["node"]))):
+                    tb["node"] = jb["node"]
+                    if jb.get("attr") in ("atk", "def", "agi"): tb["attr"] = jb["attr"]
+                elif ids_ok(jb.get("to")): tb["to"] = jb["to"]
+                elif ids_ok(jb.get("take_back")): tb.update(take_back=jb["take_back"], pay="dust")
+                elif jb.get("reset") is True: tb.update(reset=True, pay="dust")
+                else: return self.send(400, {"error": "bad talent"})
+                body = tb
             if body.get("action") == "requisition":
                 body.pop("unit", None)
                 it = body.get("item")
@@ -730,6 +744,36 @@ input{background:rgba(0,0,0,.4);color:var(--txt);border:1px solid rgba(240,195,9
 #shc .qstat,#shc .qg2{grid-template-columns:minmax(0,1fr)}
 #shc .qw{background:linear-gradient(180deg,rgba(240,195,90,.07),rgba(240,195,90,.02))}
 #shc .qwn{font-size:15px}
+
+#tlc .qh{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px}
+#tlc .qt{font-size:19px;font-weight:700;color:#f0c35a}
+#tlc .qstat{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:12px}
+#tlc .qstat>div{background:rgba(240,195,90,.07);border:1px solid rgba(240,195,90,.2);border-radius:10px;padding:8px 10px;display:flex;flex-direction:column}
+#tlc .qstat span{font-size:11.5px;color:#a99c86}
+#tlc .qstat b{font-size:22px;color:#f0c35a}
+#tlc .qstat i{font-style:normal;font-size:11px;color:#a99c86}
+#tlc .qg2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#tlc .qs{background:rgba(10,9,8,.4);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:10px;display:flex;flex-direction:column;gap:6px}
+#tlc .qg2 .qs{margin-bottom:0}
+#tlc .qg2{margin-bottom:10px}
+#tlc .qst{display:flex;justify-content:space-between;align-items:baseline;font-weight:700;color:#e8dcc2}
+#tlc .qst span{font-weight:normal;font-size:11.5px;color:#a99c86}
+#tlc .qn{font-size:16px;color:#f0c35a}
+#tlc .qd{font-size:12px;color:#b9ad95}
+#tlc .qf{display:flex;justify-content:space-between;align-items:center;margin-top:auto;gap:8px}
+#tlc .qc{font-size:12.5px;color:#f0c35a}
+#tlc .qsel{background:rgba(20,17,13,.8);color:var(--txt);border:1px solid rgba(240,195,90,.3);border-radius:8px;padding:6px 8px;max-width:100%}
+#tlc .qwg{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px}
+#tlc .qw{background:rgba(240,195,90,.04);border:1px solid rgba(240,195,90,.15);border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:5px}
+#tlc .qwn{font-weight:700;color:#e8dcc2}
+#tlc .qstep{display:flex;gap:4px;align-items:center}
+#tlc .qstep button{min-width:0;width:28px;height:28px;padding:0;border-radius:7px}
+#tlc .qstep button.qmax{width:auto;padding:0 10px;color:#f0c35a;border-color:#f0c35a}
+#tlc .qstep input{width:56px;height:28px;text-align:center;background:rgba(20,17,13,.8);color:var(--txt);border:1px solid rgba(240,195,90,.3);border-radius:7px}
+#tlc .qstat,#tlc .qg2{grid-template-columns:minmax(0,1fr)}
+#tlc .qw{background:linear-gradient(180deg,rgba(240,195,90,.07),rgba(240,195,90,.02))}
+#tlc .qwn{font-size:15px}
+#tlc .qs{margin-bottom:0}
 </style>
 <header><h1 style="display:flex;align-items:center;gap:8px"><img src="data:image/png;base64,__L128__" alt="" style="width:38px;height:38px;filter:drop-shadow(0 2px 6px rgba(0,0,0,.7))">Agent Wilds 面板</h1><span id=dn title="荒野一天=现实2小时，夜晚 19:30–05:00（UTC+8 对齐）；夜晚魔王伤害/防御加成" style="font-size:13px;padding:3px 9px;border:1px solid var(--line);border-radius:12px;white-space:nowrap"></span><span id=tabs></span><button onclick="load()">刷新</button><span id=upd class=dim></span><div id=utabs></div></header>
 <main>
@@ -976,16 +1020,16 @@ function askQty(title,info,mx,def,sumFn){return new Promise(res=>{const I=$('ask
  const kd=e=>{if(e.key=='Escape')done(0);if(e.key=='Enter'){const n=cl(I.value);if(n>0)done(n)}};
  $('asky').onclick=()=>{const n=cl(I.value);if(n>0)done(n)};$('askn').onclick=()=>done(0);$('ask').onclick=e=>{if(e.target.id=='ask')done(0)};document.addEventListener('keydown',kd);I.focus();I.select()})}
 // 2026-11-20 喂食：英雄/主角吃背包或个人材料仓库的食物；主角可喂宠物（猎鹰/狮子，只吃生肉，每块 +5）
-const FDV={carrot:15,carrots:15,corn:20,roast:25,pumpkin:30,pumpkins:30,bread:40,corn_cake:45,corncake:45,stew:60,pie:70};let FDT='me';
-function fdSrc(pet){const s=ST||{},own=((STO||{}).own||{}).goods||{},bag=s.bag||{},r=[];const ks=pet?['meat']:Object.keys(FDV).sort((a,b)=>FDV[b]-FDV[a]);
+const FDV={carrot:15,carrots:15,corn:20,roast:25,pumpkin:30,pumpkins:30,bread:40,corn_cake:45,corncake:45,stew:60,pie:70,bandage:0,gel_bandage:0};const FDH={bandage:'回血 12% 或 35',gel_bandage:'回血 60'};let FDT='me';
+function fdSrc(pet){const s=ST||{},own=((STO||{}).own||{}).goods||{},bag=s.bag||{},r=[];const ks=pet?['meat']:Object.keys(FDV).sort((a,b)=>(FDH[a]?-1:0)-(FDH[b]?-1:0)||FDV[b]-FDV[a]);
  for(const k of ks){if((bag[k]||0)>0)r.push({k,src:'bag',n:bag[k]});if((own[k]||0)>0)r.push({k,src:'own',n:own[k]})}return r}
 function fdOpen(){const s=ST||{};if(!s||s.error)return;const pets=UNIT?[]:(s.pets||[]);if(FDT!='me'&&!pets.some(p=>p.k==FDT))FDT='me';
  const pf=FDT=='me'?s.food:(pets.find(p=>p.k==FDT)||{}).food;const pet=FDT!='me';const own=(STO||{}).own||{};
  let h=`<h3 style="margin:0">🍖 喂食</h3><div class="row" style="margin-top:8px"><button class="fdt ${FDT=='me'?'on':''}" onclick="FDT='me';fdOpen()">${UNIT?'英雄 '+((UNITS&&(UNITS.units||[]).find(u=>u.hero==UNIT)||{}).name||UNIT):'主角'}</button>${pets.map(p=>`<button class="fdt ${FDT==p.k?'on':''}" onclick="FDT='${p.k}';fdOpen()">${p.k=='lion'?'🦁 狮子':'🦅 猎鹰'}</button>`).join('')}</div>`;
  h+=`<div class=dim style="margin:6px 0">当前饱食 <b>${pf??'-'}</b>/100${pet?' · 宠物只吃生肉，每块 +5':''}${UNIT?' · 宠物只有主角有':''}</div>`;
  const L=fdSrc(pet);if(!L.length)h+=`<div class=dim>背包和个人材料仓库里都没有${pet?'生肉':'可吃的食物'}</div>`;
- else h+=L.map((f,i)=>{const v=pet?5:FDV[f.k];const need=Math.max(1,Math.ceil((100-(pf||0))/v));const q=Math.min(f.n,need,pet?40:20);
-  return `<div class=gsr><div class=t><b>${gname(f.k)}</b> <span class=dim>${f.src=='bag'?'背包':'仓库'} ×${f.n} · 每份 +${v}</span>${f.src=='own'?`<div class=dim style="font-size:11px">先从个人材料仓库取出（营地外占远程免费次数，今日剩 ${own.from_afar_left??'-'}）</div>`:''}</div><button onclick="fdQ(${i},-1)" style="padding:4px 10px">−</button><input id=fq${i} type=number min=1 max=${pet?Math.min(f.n,40):f.n} value=1 style="width:48px;text-align:center"><button onclick="fdQ(${i},1)" style="padding:4px 10px">+</button><button class=gold onclick="fdGo(${i})">喂</button></div>`}).join('');
+ else h+=L.map((f,i)=>{const v=pet?5:FDV[f.k];const need=v?Math.max(1,Math.ceil((100-(pf||0))/v)):1;const q=Math.min(f.n,need,pet?40:20);
+  return `<div class=gsr><div class=t><b>${gname(f.k)}</b> <span class=dim>${f.src=='bag'?'背包':'仓库'} ×${f.n} · ${FDH[f.k]?'🩹 '+FDH[f.k]+'（不加饱食）':'每份 +'+v}</span>${f.src=='own'?`<div class=dim style="font-size:11px">先从个人材料仓库取出（营地外占远程免费次数，今日剩 ${own.from_afar_left??'-'}）</div>`:''}</div><button onclick="fdQ(${i},-1)" style="padding:4px 10px">−</button><input id=fq${i} type=number min=1 max=${pet?Math.min(f.n,40):f.n} value=1 style="width:48px;text-align:center"><button onclick="fdQ(${i},1)" style="padding:4px 10px">+</button><button class=gold onclick="fdGo(${i})">喂</button></div>`}).join('');
  h+=`<div class=row><button onclick="closeDlg()">关闭</button></div>`;openDlg(h)}
 function fdQ(i,d){const e=$('fq'+i);if(!e)return;const mx=parseInt(e.max)||1;let v=(parseInt(e.value)||1)+d;e.value=Math.max(1,Math.min(mx,v))}
 async function fdGo(i){const pet=FDT!='me';const f=fdSrc(pet)[i];if(!f)return;const q=parseInt($('fq'+i).value);if(!(q>0&&q<=f.n))return toast('数量不对');
@@ -1044,15 +1088,7 @@ function renderTl(){const T=TL||{};if(T.error){$('tlc').innerHTML='<div>'+T.erro
  const h=T.hero||{},pts=h.points||0;const who=UNIT?('英雄 '+(T.name||'')):'主角 '+(T.name||ACCT);
  let o=`<h3 style="margin:0 0 8px;color:var(--acc);display:flex;justify-content:space-between">天赋 <span style="display:flex;align-items:center;gap:8px"><span class=dim style="font-size:13px;font-weight:400">${ACCT} · ${who}</span><button onclick="closeTl()">关闭 ✕</button></span></h3>
  <div class=stabs><span class="stb ${TLTAB=='hero'?'on':''}" onclick="tlTab('hero')">英雄天赋${pts>0?' <i class=rdot></i>':''}</span><span class="stb ${TLTAB=='abyss'?'on':''}" onclick="tlTab('abyss')">深渊天赋${!UNIT&&T.abyss_can?' <i class=rdot></i>':''}</span></div>`;
- if(TLTAB=='hero'){
-  o+=`<div style="margin-bottom:8px">可用天赋点 <b style="color:${pts>0?'#ff6b5e':'var(--acc)'}">${pts}</b>${h.paragon_points?` · 巅峰点 <b>${h.paragon_points}</b>`:''} <span class=dim style="font-size:12px">每升一级 1 点；后面的天赋要本系投满 5/10/15 点才开放</span></div><div class=tlg>`;
-  for(const p of ['hunt','gather','build']){const pp=(h.paths||{})[p]||0;o+=`<div class=fxbox><div style="margin-bottom:6px;color:var(--acc)">${PATHZH[p]} <span class=dim>· 已投 ${pp}</span></div>`;
-   for(const t of (h.talents||[]).filter(t=>t.path==p)){const open=pp>=t.opens_at,full=t.rank>=t.max;const pips=Array.from({length:t.max},(_,i)=>`<i class="pip ${i<t.rank?'on':''}"></i>`).join('');
-    o+=`<div class="tlc ${open?'':'lock'}"><div style="display:flex;justify-content:space-between;align-items:center"><b>${t.name_zh||t.name}</b><span>${pips}</span></div><div class=dim style="font-size:12px">${t.does_zh||t.does}</div>
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;font-size:12px"><span class=dim>${full?'已满':open?t.rank+'/'+t.max:'本系 '+t.opens_at+' 点开放'}</span>${pts>0&&open&&!full?`<button class=gold style="padding:2px 10px" onclick="tlAdd('${t.id}','${t.name_zh||t.name}')">+1</button>`:''}</div></div>`}
-   o+='</div>'}
-  o+='</div>';
-  if((h.paragon||[]).length)o+=`<div class=fxbox style="margin-top:10px"><div style="color:var(--acc);margin-bottom:6px">巅峰</div><div class=row>${h.paragon.map(p=>`<span class=dim style="font-size:12px">${p.name_zh||p.name} <b style="color:var(--txt)">${p.rank}</b>（${p.does_zh||p.does}）</span>`).join(' · ')}</div></div>`;
+ if(TLTAB=='hero'){o+=htRender(T)
  }else{
   if(UNIT){o+='<div class=dim style="padding:20px 0">深渊天赋只属于主角，切到「主角」再看。</div>'}
   else{const A=T.abyss||{},tr=T.tree||{};if(!tr.nodes){o+='<div class=dim>深渊天赋树读取失败</div>'}else{
@@ -1076,6 +1112,37 @@ function renderTl(){const T=TL||{};if(T.error){$('tlc').innerHTML='<div>'+T.erro
   }}}
  o+=`<div class=row style="margin-top:10px"><button onclick="loadTl()">刷新</button><button onclick="closeTl()">关闭</button></div>`;$('tlc').innerHTML=o}
 function tlSel(id){TLSEL=id;renderTl()}
+const HTC={hunt:'#e0664f',gather:'#5fbf6a',build:'#5aa0e6',road:'#e8c15a'};const ATZ={atk:'攻',def:'防',agi:'敏'};
+function htRender(T){const h=T.hero||{},tr=T.htree||{},pts=h.points||0;if(!tr.nodes)return '<div class=dim>天赋树读取失败，点刷新再试</div>';
+ const lit=new Set(h.lit||[]),can=new Set(h.can_light||[]),N={};tr.nodes.forEach(n=>N[n.id]=n);const at=h.attr||{},sp=h.spent||{};
+ const isLit=n=>n.free||lit.has(n.id);const col=n=>n.type=='start'?'#f0c35a':(n.road?HTC.road:HTC[n.region]||'#aaa');
+ const xs=tr.nodes.map(n=>n.x),ys=tr.nodes.map(n=>n.y),pad=50,x0=Math.min(...xs)-pad,y0=Math.min(...ys)-pad,w=Math.max(...xs)-x0+pad,hh=Math.max(...ys)-y0+pad;
+ const RZ=tr.regions||{};let o=`<div class=qstat><div><span>可用天赋点</span><b style="color:${pts>0?'#ff6b5e':''}">${pts}</b></div><div><span>已点亮</span><b>${lit.size}</b></div><div><span>各系已投</span><b style="font-size:13px">${['hunt','gather','build'].map(r=>`<span style="color:${HTC[r]}">${(RZ[r]||{}).zh||r} ${sp[r]||0}</span>`).join(' ')}${sp.roads?` <span style="color:${HTC.road}">路 ${sp.roads}</span>`:''}</b></div></div>
+ <div class=row style="font-size:12px;margin-bottom:4px;gap:10px"><span class=dim>亮=已点 · 白圈闪=可点 · 菱形=属性点 · 大圆=要点 · 方块=基石</span></div>
+ <svg viewBox="${x0} ${y0} ${w} ${hh}" style="width:100%;height:min(64vh,580px);background:radial-gradient(circle,#2a1f17 0,#120e0b 72%);border-radius:12px;border:1px solid var(--line);touch-action:manipulation">`;
+ for(const [a,b] of tr.edges||[]){const A=N[a],B=N[b];if(!A||!B)continue;const on=isLit(A)&&isLit(B);o+=`<line x1=${A.x} y1=${A.y} x2=${B.x} y2=${B.y} stroke="${on?col(B.type=='start'?A:B):'#4a3f33'}" stroke-width="${on?6:3}" opacity="${on?.95:.55}"/>`}
+ for(const n of tr.nodes){const r={start:30,entry:22,key:24,notable:19,attr:13,small:11}[n.type]||11;const c=col(n),L=isLit(n),C=can.has(n.id),sel=TLSEL==n.id;
+  const shp=n.type=='key'?`<rect x=${n.x-r} y=${n.y-r} width=${2*r} height=${2*r} rx=4`:n.type=='attr'?`<rect x=${n.x-r} y=${n.y-r} width=${2*r} height=${2*r} rx=3 transform="rotate(45 ${n.x} ${n.y})"`:`<circle cx=${n.x} cy=${n.y} r=${r}`;
+  o+=`<g style="cursor:pointer" onclick="tlSel('${n.id}')"><circle cx=${n.x} cy=${n.y} r=${r+16} fill="transparent"/>${shp} fill="${L?c:'#1d1814'}" stroke="${sel?'#fff':C?'#fff':c}" stroke-width="${sel?7:C?4:2}" opacity="${L||C?1:.6}"${C&&pts>0?' class=pulse':''}/>${n.type=='attr'&&at[n.id]?`<text x=${n.x} y=${n.y+5} font-size=14 text-anchor=middle fill="#120e0b" font-weight=700 style="pointer-events:none">${ATZ[at[n.id]]}</text>`:''}${n.name_zh&&(n.type=='key'||n.type=='entry'||n.type=='start')?`<text x=${n.x} y=${n.y-r-8} font-size=17 text-anchor=middle fill="${c}" style="pointer-events:none">${n.name_zh}</text>`:''}</g>`}
+ o+='</svg>';const s=TLSEL&&N[TLSEL];
+ if(s){const L=isLit(s),C=can.has(s.id);const tz={start:'起点',entry:'入口',small:'小节点',notable:'要点',attr:'属性点',key:'基石'}[s.type]||s.type;
+  const reg=s.road?((tr.roads||{})[s.road]||{}).zh+'之路':((RZ[s.region]||{}).zh||'');
+  o+=`<div class=qs style="margin-top:8px"><div class=qst><span style="color:${col(s)}">${s.name_zh||tz}</span><span>${reg} · ${tz} · ${L?'已点亮':C?'可点亮':'未连通'}</span></div>
+  ${(s.does_zh||[]).map(x=>`<div class=qd style="font-size:13px;color:#e8dcc2">${x}</div>`).join('')}${(s.price_zh||[]).map(x=>`<div class=qd style="color:#ff8a80">代价：${x}</div>`).join('')}
+  <div class=qd>${s.old?'旧天赋路线 · 所有战斗和交易都生效':s.wilds_only?'只在野外战斗生效（怪、巢穴、伏击、腐化地），深渊/迷雾/天梯/战争无效':''}${s.opens_at?` · 本系投满 ${s.opens_at} 点开放`:''}</div>`;
+  if(s.type=='attr'&&(C||L))o+=`<div class=row style="gap:6px">${['atk','def','agi'].map(k=>`<button class="${at[s.id]==k?'gold':''}" ${pts<1&&!L?'disabled':''} onclick="tlNode('${s.id}','${k}')">${ATZ[k]}${at[s.id]==k?' ✓':''}</button>`).join('')}</div>`;
+  else if(C&&!s.free)o+=`<div class=qf><span class=qc>花 1 天赋点</span><button class=qb ${pts<1?'disabled':''} onclick="tlNode('${s.id}')">点亮</button></div>`;
+  else if(!L&&!s.free)o+=`<div class=qf><span class=qc>自动沿最近的路点到这里</span><button class=qb ${pts<1?'disabled':''} onclick="tlTo('${s.id}','${s.name_zh||tz}')">一路点到这</button></div>`;
+  if(L&&!s.free)o+=`<div class=qf><span class=dim style="font-size:12px">只能收回最外层节点</span><button onclick="tlBack('${s.id}')">收回（${h.take_back_one||10} 符文尘）</button></div>`;
+  o+='</div>'}
+ else o+=`<div class=dim style="margin-top:8px;font-size:12px">点任意节点看效果和加点。先从营火周围的入口往外点。</div>`;
+ o+=`<div class=row style="margin-top:8px"><button onclick="tlReset(${!!(h.reset&&h.reset.free)})">全部重置${h.reset&&h.reset.free?'（本次免费）':'（200 符文尘）'}</button></div>`;return o}
+async function tlPost(b,okm){if(UNIT)b.unit=UNIT;const r=await j('/api/act',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({acct:ACCT,body:b})});if(r.result&&r.result.success){toast(okm);await loadTl();refreshState&&refreshState()}else toast('失败：'+errText(r),7000)}
+async function tlNode(id,attr){const b={action:'talent',node:id};if(attr)b.attr=attr;await tlPost(b,attr?'属性已设为 '+ATZ[attr]:'已点亮')}
+async function tlTo(id,nm){if(!await ask(`沿最近的路一路点到「${nm}」？会花掉路上每个节点 1 点。`))return;await tlPost({action:'talent',to:id},'已点到「'+nm+'」')}
+async function tlBack(id){if(!await ask('收回这个节点？花 10 符文尘（不用金币）。'))return;await tlPost({action:'talent',take_back:id},'已收回')}
+async function tlReset(free){if(!await ask(free?'全部天赋重置？这次免费，之后每天一次 200 符文尘。':'全部天赋重置？花 200 符文尘（不用金币），每天一次。'))return;await tlPost({action:'talent',reset:true},'天赋已重置')}
+
 async function tlAdd(id,nm){if(!await ask(`给「${nm}」加 1 点天赋？\n重置天赋要花等级数的符文尘。`))return;const r=await post({action:'talent',talent:id,points:1});if(r.result&&r.result.success){toast('已加点：'+nm);await loadTl();refreshState()}else toast('加点失败：'+errText(r),7000)}
 async function tlLight(id,nm,c){if(!await ask(`点亮深渊天赋「${nm}」？花 ${c} 余烬。\n（每周可免费重置一次，返还 80%）`))return;const r=await j('/api/act',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({acct:ACCT,body:{action:'abyss',do:'talent',node:id}})});if(r.result&&r.result.success){toast('已点亮：'+nm);loadTl()}else toast('点亮失败：'+errText(r),7000)}
 async function tlPick(id,i){const r=await j('/api/act',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({acct:ACCT,body:{action:'abyss',do:'mastery',node:id,pick:i}})});if(r.result&&r.result.success){toast('已切换精通效果');loadTl()}else toast('切换失败：'+errText(r),7000)}
