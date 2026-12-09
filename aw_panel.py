@@ -91,17 +91,17 @@ def api(acct, method, path, body=None):
             return 0, {"error": str(e)}
 
 MKT_CACHE = {}; MKT_ME = {}  # 交易所缓存：行情 25s，金币/在营地 45s；429 时回旧缓存
-def _mkt_me(acct):
-    t = time.time(); v = MKT_ME.get(acct)
+def _mkt_me(acct, un=""):  # 2026-12-10 派出英雄用自己的金币
+    t = time.time(); v = MKT_ME.get((acct, un))
     if v and t - v[0] < 45: return v[1]
-    c2, d2 = api(acct, "GET", "/world/me"); m = (d2 or {}).get("me") or {}
-    if c2 == 200: v = (t, {"coins": m.get("coins"), "in_camp": m.get("ring") == "camp"}); MKT_ME[acct] = v
+    c2, d2 = api(acct, "GET", "/world/me" + ("?unit=" + un if un else "")); m = (d2 or {}).get("me") or {}
+    if c2 == 200: v = (t, {"coins": m.get("coins"), "in_camp": m.get("ring") == "camp"}); MKT_ME[(acct, un)] = v
     return (v or (0, {}))[1]
-def mkt_fetch(acct, qs):
+def mkt_fetch(acct, qs, un=""):
     k = (acct, qs); t = time.time(); v = MKT_CACHE.get(k)
-    if v and t - v[0] < 25: d = dict(v[1]); d.update(_mkt_me(acct)); d["cached"] = int(t - v[0]); return 200, d
+    if v and t - v[0] < 25: d = dict(v[1]); d.update(_mkt_me(acct, un)); d["cached"] = int(t - v[0]); return 200, d
     box = {}
-    th = threading.Thread(target=lambda: box.setdefault("me", _mkt_me(acct))); th.start()
+    th = threading.Thread(target=lambda: box.setdefault("me", _mkt_me(acct, un))); th.start()
     req = urllib.request.Request(BASE + "/world/market" + ("?" + qs if qs else ""), headers={"Authorization": "Bearer " + KEYS[acct], "User-Agent": "aw-panel/1"})
     c, d = 0, {}
     for i in range(2):
@@ -124,7 +124,7 @@ def mkt_fetch(acct, qs):
         d = dict(d)
     elif v: d = dict(v[1]); d["cached"] = int(t - v[0]); d["stale"] = 1
     else: return (c or 502), {"error": "游戏服务器忙（%s），请稍后再点" % (c or "超时")}
-    d.update(box.get("me") or MKT_ME.get(acct, (0, {}))[1]); return 200, d
+    d.update(box.get("me") or MKT_ME.get((acct, un), (0, {}))[1]); return 200, d
 
 GRADE_CACHE = {}  # (acct, hero_id) -> grade; grades never change
 GRADE_BUSY = set()
@@ -195,6 +195,28 @@ def cl_note(cl):  # corrupted land: remember when the last one opened, to estima
         CL_LAST = {"start": st, "ring": cl.get("ring"), "levels": cl.get("levels")}
         try: json.dump(CL_LAST, open(CL_PATH, "w"))
         except Exception: pass
+def tb_walk(acct, body, MEP):
+    me = ((api(acct, "GET", MEP)[1] or {}).get("me")) or {}
+    if me.get("ring") == "camp": return
+    tag = (me.get("tribe") or {}).get("tag")
+    if not tag: return
+    c, tr = api(acct, "GET", "/world/tribes/" + tag)
+    if c != 200: return
+    tr = tr.get("tribe") or tr; bl = tr.get("building_list") or []
+    kinds = ("workbench",) if body.get("action") == "salvage" else ("workbench", "forge")
+    bs = [b for b in bl if b.get("kind") in kinds and isinstance(b.get("x"), int)]
+    if not bs: return
+    x0, y0 = me.get("x", 0), me.get("y", 0); dch = lambda a, b, c, d: max(abs(a - c), abs(b - d))
+    b = min(bs, key=lambda b: dch(x0, y0, b["x"], b["y"]))
+    if dch(x0, y0, b["x"], b["y"]) <= 2 or dch(x0, y0, b["x"], b["y"]) > 40: return
+    occ = {(o.get("x"), o.get("y")) for o in bl}
+    cand = [(b["x"] + dx, b["y"] + dy) for dx in (-2, -1, 0, 1, 2) for dy in (-2, -1, 0, 1, 2) if (b["x"] + dx, b["y"] + dy) not in occ]
+    tx, ty = min(cand, key=lambda p: (dch(x0, y0, p[0], p[1]), dch(p[0], p[1], b["x"], b["y"])))
+    api(acct, "POST", "/world/act", dict({"action": "move", "to": [tx, ty], "until_there": True}, **({"unit": body["unit"]} if "unit" in body else {})))
+    for _ in range(25):
+        time.sleep(2)
+        me = ((api(acct, "GET", MEP)[1] or {}).get("me")) or {}
+        if dch(me.get("x", 0), me.get("y", 0), b["x"], b["y"]) <= 2 and not me.get("busy_until"): break
 def slim_me(m):
     keys = ["name", "level", "xp", "xp_next", "hp", "max_hp", "ap", "ap_max", "next_ap_at", "coins", "power",
             "squad_power", "gear_score", "worn", "bag", "gear_bag", "gear_bag_max", "stash", "stash_max", "currencies",
@@ -321,13 +343,14 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/mkt":
             qq = {k: (q.get(k) or [""])[0] for k in ("type", "goods", "slot", "rarity", "sort", "cursor")}
             qs = "&".join("%s=%s" % (k, urllib.parse.quote(v)) for k, v in qq.items() if v and re.fullmatch(r"[a-z0-9_]{1,40}", v))
-            return self.send(*mkt_fetch(acct, qs))
+            un = (q.get("unit") or [""])[0]; return self.send(*mkt_fetch(acct, qs, un if un.isdigit() else ""))
         if u.path == "/api/shop":  # 2026-11-25 营地商店清单（价格从游戏实时读，读不到用默认）
-            c, d = api(acct, "POST", "/world/act", {"action": "shop"})
+            un = (q.get("unit") or [""])[0]; un = un if un.isdigit() else ""
+            c, d = api(acct, "POST", "/world/act", dict({"action": "shop"}, **({"unit": int(un)} if un else {})))
             msg = (d or {}).get("error") or ""
             live = {k: float(v) for k, v in re.findall(r"([a-z_]+) \(([0-9.]+)\)", msg)}
             goods = [{"item": k, "price": live.get(k, p)} for k, p in SHOP_GOODS]
-            c2, d2 = api(acct, "GET", "/world/me"); m = (d2 or {}).get("me") or {}
+            c2, d2 = api(acct, "GET", "/world/me" + ("?unit=" + un if un else "")); m = (d2 or {}).get("me") or {}
             known = set(m.get("recipes") or [])
             inv = m.get("inventory") or m.get("goods") or {}
             recs = [{"item": k, "price": p, "known": k[7:] in known} for k, p in SHOP_RECIPES]
@@ -514,13 +537,13 @@ class H(BaseHTTPRequestHandler):
             if body.get("action") == "repair" and (not isinstance(body.get("item"), int) or body.get("with") not in (None, "materials", "dust")): return self.send(400, {"error": "修理参数不对"})
             if body.get("action") == "shop":  # 2026-11-25 营地商店购买：只允许白名单物品+数量
                 it_, q_ = body.get("item"), body.get("qty", 1)
-                if it_ not in SHOP_ITEMS or not (isinstance(q_, int) and not isinstance(q_, bool) and 1 <= q_ <= (1 if str(it_).startswith("recipe_") else 200)) or "unit" in body: return self.send(400, {"error": "商店参数不对"})
-                body = {"action": "shop", "buy": it_, "qty": q_}
+                if it_ not in SHOP_ITEMS or not (isinstance(q_, int) and not isinstance(q_, bool) and 1 <= q_ <= (1 if str(it_).startswith("recipe_") else 200)) or ("unit" in body and not (isinstance(body["unit"], int) and not isinstance(body["unit"], bool))): return self.send(400, {"error": "商店参数不对"})
+                body = {"action": "shop", "buy": it_, "qty": q_, **({"unit": body["unit"]} if "unit" in body else {})}
             if body.get("action") == "bounty": body = {"action": "bounty", **({"unit": body["unit"]} if "unit" in body else {})}  # 2026-11-20 悬赏一键领取
             if body.get("action") == "deliver":  # 2026-11-20 订单提交：选订单+数量
                 o_, q_ = body.get("order"), body.get("qty")
                 if not (isinstance(o_, int) and not isinstance(o_, bool) and 1 <= o_ <= 20) or (q_ is not None and not (isinstance(q_, int) and not isinstance(q_, bool) and q_ >= 1)): return self.send(400, {"error": "订单参数不对"})
-                body = {"action": "deliver", "order": o_, **({"qty": q_} if q_ is not None else {})}
+                body = {"action": "deliver", "order": o_, **({"qty": q_} if q_ is not None else {}), **({"unit": body["unit"]} if "unit" in body else {})}  # 2026-12-10 派出英雄可单独交
             if body.get("action") == "bank":  # 2026-11-20 宝箱入库：只允许 pay（交 1/5 贡品），不允许 run 赌
                 if body.get("mode") != "pay": return self.send(400, {"error": "只允许普通入库"})
                 body = {"action": "bank", "mode": "pay"}
@@ -584,6 +607,7 @@ class H(BaseHTTPRequestHandler):
                 if "qty" in body:
                     if not isinstance(body["qty"], int) or body["qty"] < 1: return self.send(400, {"error": "数量不对"})
                     b2["qty"] = body["qty"]
+                if isinstance(body.get("unit"), int) and not isinstance(body.get("unit"), bool): b2["unit"] = body["unit"]  # 2026-12-10 派出英雄用自己的金币买
                 body = b2
             if "tribe" in body and body["tribe"] is not True: body.pop("tribe")
             if "unit" in body and not isinstance(body["unit"], int): body.pop("unit")
@@ -606,6 +630,9 @@ class H(BaseHTTPRequestHandler):
                         for it in src:
                             if isinstance(it, dict) and isinstance(it.get("qty"), (int, float)): k = it.get("key") or it.get("goods") or it.get("name"); o[k] = o.get(k, 0) + it["qty"]
                 return o, [i.get("id") for i in (me.get("gear_bag") or [])]
+            if body.get("action") == "salvage" or (body.get("action") == "repair" and body.get("with") in ("materials", "dust")):
+                try: tb_walk(acct, body, MEP)  # 2026-12-10 部落领地内：先走到部落工坊/熔炉 2 格内
+                except Exception: pass
             pre = None
             if body.get("action") == "salvage":  # 2026-11-15 14:50 an empty pre-read made 'gained' the whole bag
                 for _ in range(3):
@@ -924,9 +951,9 @@ function renderTk(s){const el=$('tkc');if(!el||!s)return;const B=s.bounties||[],
  if(isNaN(t)){const n=new Date(Date.now()+8*3600e3);const h=n.getUTCHours();t=Date.UTC(n.getUTCFullYear(),n.getUTCMonth(),n.getUTCDate(),h+(h%2?1:2))-8*3600e3}
  const bj=new Date(t+8*3600e3);et=String(bj.getUTCHours()).padStart(2,'0')+':'+String(bj.getUTCMinutes()).padStart(2,'0');const mn=Math.max(0,Math.round((t-Date.now())/60000));left=mn>=60?Math.floor(mn/60)+' 小时 '+(mn%60)+' 分':mn+' 分钟'}
  h+=`<h5 style="margin-top:8px"><span>📦 营地订单</span></h5>`+(et&&O.length?`<div style="margin:-2px 0 4px;color:#9fd3ff">🔄 下次刷新 ${et}（还剩 ${left}）· 每 2 小时一轮</div>`:'');
- h+=O.map(o=>{const nm=GN[o.goods]||o.goods;const mine=o.share-(o.yours_left??o.share);const st=o.done?'<span class=ok>已满</span>':o.closed?'<span class=dim>本轮已交别单</span>':(o.yours_left===0?'<span class=ok>我已交满</span>':`我 ${mine}/${o.share}`);
+ h+=O.map(o=>{const nm=GN[o.goods]||o.goods;const mine=o.share-(o.yours_left??o.share);const st=o.done?'<span class=ok>已满</span>':o.closed?'<span class=dim>本轮已交别单</span>':(o.yours_left===0?'<span class=ok>已交满</span>':`${UNIT?'此英雄':'我'} ${mine}/${o.share}`);
   return `<div class=tr><span>${nm} 全服 ${o.qty-o.left}/${o.qty}</span><span>${st}</span></div><div class=dim style="font-size:11px;margin:-2px 0 3px">交满奖励 ${o.xp} 经验 · ${o.coins} 金币</div>`}).join('')||'<div class=dim>无订单（需在玩英雄）</div>';
- if(O.length&&!UNIT){const used=O.some(o=>o.closed);h+=used?'<div class=dim style="font-size:11px">本轮已提交过一次，下轮再交</div>':`<button class="gold fdb" style="width:100%" onclick="odOpen()">📦 提交订单</button>`}
+ if(O.length){const used=O.some(o=>o.closed);h+=used?'<div class=dim style="font-size:11px">本轮已提交过一次，下轮再交</div>':`<button class="gold fdb" style="width:100%" onclick="odOpen()">📦 提交订单</button>`}
  h+=clHtml(s);
  el.innerHTML=h;tkPos();const hid=!!localStorage.tkHid;el.classList.toggle('hid',hid);$('tkt').style.display=hid?'block':'none'}
 function render(){const s=ST;renderTk(s);renderPz(s);if(!s||s.error){$('hero').textContent=JSON.stringify(s);return}
@@ -1046,15 +1073,15 @@ function rpOpen(src,id){const it=find(src,id);if(!it)return;const lv=it.level||0
  const mt=(arm?'兽皮':'木头')+' + 石头'+(ore?' + '+ore:'');
  let h=`<h3 style="margin:0">🔧 修理 ${it.name_zh||it.name}</h3><div class=dim style="margin-top:4px">L${lv} · 耐久 ${it.durability}/${it.durability_max}，要补 ${need} 点${it.broken?' · 已损坏':''}</div>
  <div class=gsr><div class=t><b>金币修理</b><div class=dim style="font-size:12px">任何地方都能修 · 你有 ${s.coins??'-'} 币</div></div><button class="gold rpi" title="用金币修" aria-label="用金币修" onclick="rpGo(${id},'coins')">💰</button></div>
- <div class=gsr><div class=t><b>材料 / 符尘修理</b><div class=dim style="font-size:12px">🔨 用 ${mt} · ☁️ 用符尘（你有 ${(s.bag||{}).dust??0}）<br>都要在营地铁匠或部落熔炉/工坊 2 格内${s.in_camp?'':' · <span class=down>现在不在营地</span>'}</div></div><span style="display:flex;gap:8px"><button class="gold rpi" title="用材料修" aria-label="用材料修" onclick="rpGo(${id},'materials')">🔨</button><button class="gold rpi" title="用符尘修" aria-label="用符尘修" onclick="rpGo(${id},'dust')">☁️</button></span></div>
+ <div class=gsr><div class=t><b>材料 / 符尘修理</b><div class=dim style="font-size:12px">🔨 用 ${mt} · ☁️ 用符尘（你有 ${(s.bag||{}).dust??0}）<br>都要在营地铁匠或部落熔炉/工坊 2 格内${s.in_camp?'':' · <span class=down>不在营地</span>（在部落领地会自动走到部落工坊/熔炉旁）'}</div></div><span style="display:flex;gap:8px"><button class="gold rpi" title="用材料修" aria-label="用材料修" onclick="rpGo(${id},'materials')">🔨</button><button class="gold rpi" title="用符尘修" aria-label="用符尘修" onclick="rpGo(${id},'dust')">☁️</button></span></div>
  <div class=dim style="font-size:11px">游戏不提供事先报价：金币、材料或符尘不够时不会扣任何东西，会弹出缺什么、缺多少；够的话直接修好并显示实际花费。</div>
  <div class=row><button onclick="closeDlg()">取消</button></div>`;openDlg(h)}
-async function bdClaim(n){if(!await ask(`领取 ${n} 个已完成的悬赏？\n需要在营地（不在营地会提示失败，不扣东西）。`))return;const r=await post({action:'bounty'});
+async function bdClaim(n){if(!await ask(`领取 ${n} 个已完成的悬赏？\n${UNIT?'派出英雄单独领取，奖励进它自己的背包。\n':''}需要在营地（不在营地会提示失败，不扣东西）。`))return;const r=await post({action:'bounty'});
  if(r.result&&r.result.success){const d=r.result;const g=[];if(d.xp)g.push(d.xp+' 经验');if(d.coins)g.push(d.coins+' 金币');const c=d.currencies||d.got||d.gained;if(c&&typeof c=='object')for(const[k,v]of Object.entries(c))g.push((GN[k]||k)+' ×'+v);toast('悬赏已领取'+(g.length?'：'+g.join('，'):''),8000);load()}else toast('领取失败：'+errText(r),8000)}
 function odHeld(g){const b=(ST||{}).bag||{};return +(b[g]||0)}
 function odOpen(){const O=((ST||{}).camp_orders||[]).filter(o=>!o.done&&!o.closed&&(o.yours_left??o.share)>0);
  if(!O.length){toast('没有可提交的订单');return}
- let h=`<h3 style="margin:0">📦 提交营地订单</h3><div class=dim style="margin-top:4px">每 2 小时只能交一次（只能选一个订单），交完这单本轮其他订单就关闭。需在营地。</div>`;
+ let h=`<h3 style="margin:0">📦 提交营地订单</h3><div class=dim style="margin-top:4px">${UNIT?'用这个派出英雄的背包交，奖励进它自己的背包。':''}每 2 小时只能交一次（只能选一个订单），交完这单本轮其他订单就关闭。需在营地。</div>`;
  h+=O.map((o,k)=>{const yl=o.yours_left??o.share,hd=odHeld(o.goods),mx=Math.min(yl,hd);return `<label class=gsr style="cursor:pointer"><div class=t><b><input type=radio name=odr value=${o.id} ${k==0?'checked':''} ${mx<1?'disabled':''}> ${GN[o.goods]||o.goods}</b><div class=dim style="font-size:12px">我还能交 ${yl} · 背包有 ${hd}${hd<yl?' <span class=down>不够</span>':''} · 每个 ${o.xp_each} 经验 · ${o.coins_each} 币</div></div><span class=qstep><input id=odq${o.id} type=number min=1 max=${Math.max(mx,1)} value=${Math.max(mx,0)} style="width:64px" ${mx<1?'disabled':''}></span></label>`}).join('');
  h+=`<div class=row><button onclick="closeDlg()">取消</button><button class=gold onclick="odGo()">提交</button></div>`;openDlg(h)}
 async function odGo(){const r0=document.querySelector('input[name=odr]:checked');if(!r0){toast('请选一个订单');return}const id=+r0.value;const o=((ST||{}).camp_orders||[]).find(x=>x.id==id);if(!o)return;
@@ -1226,14 +1253,14 @@ const SHG=[['🍲 料理食谱','精致与丰盛菜',['recipe_stew','recipe_pie'
 let SH=null,SHSEQ=0;const SHC={};
 function shShown(){return $('shw').style.display=='flex'}
 function closeSh(){$('shw').style.display='none'}
-async function openSh(){$('shw').style.display='flex';if(SHC[ACCT]){SH=SHC[ACCT];renderSh()}else{SH=null;$('shc').innerHTML='<div class=dim>营地商店加载中…</div>'}await loadSh()}
-async function loadSh(){const seq=++SHSEQ;let d;try{d=await j('/api/shop?acct='+ACCT)}catch(e){d=null}if(seq!=SHSEQ)return;
- if(!d||d.error){if(!SH)$('shc').innerHTML='<div>'+((d&&d.error)||'加载失败')+'</div><div class=row><button onclick="closeSh()">关闭</button></div>';else toast('商店刷新失败');return}SHC[ACCT]=d;SH=d;if(shShown())renderSh()}
+async function openSh(){$('shw').style.display='flex';if(SHC[ACCT+'|'+(UNIT||'')]){SH=SHC[ACCT+'|'+(UNIT||'')];renderSh()}else{SH=null;$('shc').innerHTML='<div class=dim>营地商店加载中…</div>'}await loadSh()}
+async function loadSh(){const seq=++SHSEQ;let d;try{d=await j('/api/shop?acct='+ACCT+(UNIT?'&unit='+UNIT:''))}catch(e){d=null}if(seq!=SHSEQ)return;
+ if(!d||d.error){if(!SH)$('shc').innerHTML='<div>'+((d&&d.error)||'加载失败')+'</div><div class=row><button onclick="closeSh()">关闭</button></div>';else toast('商店刷新失败');return}SHC[ACCT+'|'+(UNIT||'')]=d;SH=d;if(shShown())renderSh()}
 function shCost(p,q){return Math.ceil(p*q-1e-9)}
 function shMx(i){const g=SH.goods[i];return Math.max(0,Math.min(200,Math.floor((SH.coins||0)/g.price)))}
 function renderSh(){const d=SH;const ic=d.in_camp;const C=d.coins||0;const keep={};document.querySelectorAll('#shc input[id^=shq]').forEach(e=>keep[e.id]=e.value);
  let h=`<div class=qh><div><div class=qt>🏪 营地商店</div><div class=dim style="font-size:12px">用金币购买种子、草药和食谱卷轴（面包需自己做或去市场买）</div></div><button class=qx onclick="closeSh()">✕</button></div>
- <div class=qstat><div><span>金币</span><b>${(+C).toLocaleString()}</b></div><div><span>已学食谱</span><b>${d.recipes.filter(r=>r.known).length}/${d.recipes.length}</b></div><div><span>主角位置</span><b style="font-size:16px;color:${ic?'#6fd07a':'#e06c6c'}">${ic?'在营地':'不在营地'}</b>${ic?'':'<i>需回营地才能购买</i>'}</div></div>`;
+ <div class=qstat><div><span>金币</span><b>${(+C).toLocaleString()}</b></div><div><span>已学食谱</span><b>${d.recipes.filter(r=>r.known).length}/${d.recipes.length}</b></div><div><span>${UNIT?'英雄位置':'主角位置'}</span><b style="font-size:16px;color:${ic?'#6fd07a':'#e06c6c'}">${ic?'在营地':'不在营地'}</b>${ic?'':'<i>需回营地才能购买</i>'}</div></div>`;
  h+=`<div class=qs><div class=qst>🌱 种子与草药<span>每次 1–200 个</span></div><div class=qwg>`;
  d.goods.forEach((g,i)=>{const have=(d.inv||{})[g.item];const mx=shMx(i);const v=keep['shq'+i]||1;
   h+=`<div class=qw><div class=qwn>${SHI[g.item]||''} ${SHZ[g.item]||g.item}</div><div class=qd>${SHD[g.item]||''} · ${g.price} 金/个${have?` · 持有 ${have}`:''}</div>
@@ -1250,7 +1277,7 @@ function shStep(i,dv){const e=$('shq'+i);e.value=Math.max(1,Math.min(200,Math.fl
 function shMax(i){const m=shMx(i);if(m<1)return toast('金币不够');$('shq'+i).value=m;shTot(i)}
 async function shBuy(item,i,price){let q=1,cost=price;if(i>=0){q=Math.floor(+$('shq'+i).value||0);if(q<1||q>200)return toast('数量 1–200');cost=shCost(SH.goods[i].price,q)}
  if(cost>(SH.coins||0))return toast('金币不够');if(!await ask(`花 ${cost} 金币购买 ${SHZ[item]||item}${i>=0?' ×'+q:''}？`))return;
- const r=await j('/api/act',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({acct:ACCT,body:{action:'shop',item,qty:q}})});
+ const r=await j('/api/act',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({acct:ACCT,body:Object.assign({action:'shop',item,qty:q},UNIT?{unit:+UNIT}:{})})});
  const x=r.result||r;if(x&&x.success){toast('购买成功 · 花费 '+cost+' 金',5000);await loadSh();refreshState&&refreshState()}else toast('购买失败：'+errText(r),7000)}
 async function qmGo(item,extra,cost,label){if(!await ask(`用 ${cost} 溢出战功兑换 ${label}？`))return;
  const r=await j('/api/act',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({acct:ACCT,body:Object.assign({action:'requisition',item},extra||{})})});
@@ -1264,7 +1291,7 @@ function mzn(k){if(MZ[k])return MZ[k];let m=k.match(/^gem_(\w+)_(\d)$/);if(m)ret
 const MKG={all:'全部',currency:'通货',gem:'宝石',essence:'精华',material:'材料',food:'食物/种子'};
 let MX={type:'goods',group:'all',goods:null,slot:'',rarity:'',sort:'price',data:null,cur:null};
 let MKC={},MKSEQ=0;function openMk(){$('mk').style.display='flex';loadMk()}
-async function loadMk(more){const q=new URLSearchParams({acct:ACCT,type:MX.type=='gear'?'gear':'goods',sort:MX.type=='gear'?MX.sort:'price'});if(MX.type=='goods'&&MX.goods)q.set('goods',MX.goods);if(MX.type=='gear'){if(MX.slot)q.set('slot',MX.slot);if(MX.rarity)q.set('rarity',MX.rarity)}
+async function loadMk(more){const q=new URLSearchParams({acct:ACCT,...(UNIT?{unit:UNIT}:{}),type:MX.type=='gear'?'gear':'goods',sort:MX.type=='gear'?MX.sort:'price'});if(MX.type=='goods'&&MX.goods)q.set('goods',MX.goods);if(MX.type=='gear'){if(MX.slot)q.set('slot',MX.slot);if(MX.rarity)q.set('rarity',MX.rarity)}
  if(more&&MX.cur!=null)q.set('cursor',MX.cur);const key=q.toString(),seq=++MKSEQ;
  if(!more){const c=MKC[key];if(c){MX.data=c;MX.cur=c.next_cursor;renderMk()}else if(!$('mkc').innerHTML.trim())$('mkc').innerHTML='<div class=dim>加载中…</div>'}
  $('mkc').classList.add('busy');let d;try{d=await j('/api/mkt?'+key)}catch(e){d=null}if(seq!=MKSEQ)return;$('mkc').classList.remove('busy');if(!d||d.error){toast((d&&d.error)||'交易所数据读取失败，请再点一次',5000);if(MX.goods&&!more)MX.goods=null;if(!MX.data||MX.data.error)return;return renderMk()}if(d.stale)toast('游戏服务器忙，先显示 '+d.cached+' 秒前的数据',3000);
@@ -1285,7 +1312,7 @@ function tShort(t){if(/^\d{4}-\d\d-\d\dT/.test(String(t||''))){const d=new Date(
 function mkView(g){MX.goods=g;MX.cur=null;const c=MKC[new URLSearchParams({acct:ACCT,type:'goods',sort:'price',goods:g}).toString()];if(!c){$('mkc').innerHTML=`<div style="display:flex;justify-content:space-between;align-items:center"><h3 style="margin:0">🏪 营地交易所</h3><button onclick="$('mk').style.display='none'">关闭 ✕</button></div><div class=row style="gap:8px;align-items:center;margin:12px 0"><button onclick="MX.goods=null;loadMk()">‹ 返回</button><b>${mzn(g)}</b></div><div class=dim style="padding:24px 0;text-align:center">⏳ 正在读取 ${mzn(g)} 的卖单…</div>`}loadMk()}
 function mkTab(t){MX.type=t;MX.goods=null;MX.cur=null;loadMk()}
 function renderMk(){const d=MX.data||{};if(d.error){$('mkc').innerHTML='<div>'+d.error+'</div>';return}
- let h=`<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:nowrap"><div style="min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px"><h3 style="margin:0">🏪 营地交易所</h3><span style="font-size:13px">主角金币 <b style="color:#f0c35a">${d.coins??'-'}</b> · ${d.in_camp?'<span class=up>在营地</span>':'<span class=down>不在营地，不能购买</span>'}</span></div><button style="flex:none;margin-left:auto" onclick="$('mk').style.display='none'">关闭 ✕</button></div>
+ let h=`<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:nowrap"><div style="min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px"><h3 style="margin:0">🏪 营地交易所</h3><span style="font-size:13px">${UNIT?'英雄':'主角'}金币 <b style="color:#f0c35a">${d.coins??'-'}</b> · ${d.in_camp?'<span class=up>在营地</span>':'<span class=down>不在营地，不能购买</span>'}</span></div><button style="flex:none;margin-left:auto" onclick="$('mk').style.display='none'">关闭 ✕</button></div>
  <div class=row style="gap:6px;margin:8px 0"><button class="${MX.type=='goods'?'on':''}" onclick="mkTab('goods')">物品</button><button class="${MX.type=='gear'?'on':''}" onclick="mkTab('gear')">装备</button><button class="${MX.type=='bids'?'on':''}" onclick="mkTab('bids')">求购单</button><span class=dim>市场抽成 ${Math.round((d.fee||0.06)*100)}%（卖方付）</span></div>`;
  if(MX.type=='goods'){
   if(!MX.goods){const gr=d.groups||{};const sm=(d.summary&&d.summary.goods)||[];const keys=['all'].concat(Object.keys(gr));
@@ -1308,8 +1335,8 @@ function renderMk(){const d=MX.data||{};if(d.error){$('mkc').innerHTML='<div>'+d
   h+=`<div class=grid style="margin-top:8px">${L.map((x,i)=>`<div class=gc>${card(x.item,'mk')}<div class=ft><span><b style="color:#f0c35a">${x.price}</b> 币 <span class=dim style="font-size:12px">${x.seller}</span></span><button ${d.in_camp?'':'disabled'} onclick="mkBuyGear(${i})">买</button></div></div>`).join('')}</div>`+(L.length?'':'<div class=dim>没有符合的装备</div>')+(MX.cur!=null?`<div class=row style="margin-top:8px;justify-content:center"><button onclick="loadMk(1)">加载更多</button></div>`:'');
  }
  $('mkc').innerHTML=h}
-async function mkPost(body,msg){if(!await ask(msg))return;const r=await j('/api/act',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({acct:ACCT,body})});
- const x=r.result||{};if(x.success){toast('购买成功'+(x.spent!=null?' · 花费 '+x.spent+' 币':'')+(x.short?' · 不足 '+x.short:''),6000);await loadMk();if(!UNIT)refreshState()}else toast('购买失败：'+errText(r),7000)}
+async function mkPost(body,msg){if(!await ask(msg))return;if(UNIT)body=Object.assign({unit:+UNIT},body);const r=await j('/api/act',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({acct:ACCT,body})});
+ const x=r.result||{};if(x.success){toast('购买成功'+(x.spent!=null?' · 花费 '+x.spent+' 币':'')+(x.short?' · 不足 '+x.short:''),6000);await loadMk();refreshState()}else toast('购买失败：'+errText(r),7000)}
 function mkBuy(i){const L=(MX.data.listings||[]).slice().sort((a,b)=>a.price_each-b.price_each);const x=L[i];const q=Math.floor(+$('mkq'+i).value||0);if(q<1||q>x.qty)return toast('数量不对');
  mkPost({action:'buy',listing:x.id,qty:q},`从 ${x.seller} 买 ${mzn(x.goods)} ${q} 个，约 ${Math.ceil(q*x.price_each*100)/100} 币（按批量取整）？`)}
 function mkBulk(){const q=Math.floor(+$('mkbq').value||0),m=+$('mkbm').value;if(q<1||!(m>0))return toast('数量或单价不对');
@@ -1422,7 +1449,7 @@ async function doSellGoods(k){const q=parseInt($('gq').value),p=parseFloat($('gp
  if(r.result&&r.result.success){const sb=r.result.sold_to_bids;toast('已挂单'+(sb?'（部分直接卖给收购单）':''));closeDlg();load()}else toast('挂单失败：'+errText(r),6000)}
 async function unlist(id,name){if(!await ask(`下架「${name}」？押金 1 币不退。`))return;const r=await post({action:'unlist',listing:id});
  if(r.result&&r.result.success){toast('已下架');load()}else toast('下架失败：'+errText(r),6000)}
-async function salvage(id,name){if(!await ask(`确定分解「${name}」？分解后无法恢复。（在营地会自动走到工作台旁，花少量体力）`+akWarn(id)))return;const r=await post({action:'salvage',item:id});
+async function salvage(id,name){if(!await ask(`确定分解「${name}」？分解后无法恢复。（在营地或部落领地会自动走到工作台旁，花少量体力）`+akWarn(id)))return;const r=await post({action:'salvage',item:id});
  if(r.result&&(r.result.success||r.result.queued||r.code==202)){const ZH={dust:'卢恩尘',crystal:'灵晶',shard:'星屑'};const g=r.result.gained||{};const t=Object.keys(g).map(k=>(ZH[k]||k)+' ×'+g[k]).join('，');toast('已分解「'+name+'」，获得：'+(t||'（暂未读到变化，稍后刷新查看背包）'),8000);closeDlg();load()}else toast('分解失败：'+errText(r),6000)}
 async function identify(id,name,cost){if(!await ask(`鉴定「${name}」？花 ${cost} 币（5 + 每级 2），需在营地。`))return;const r=await post({action:'identify',item:id});
  if(r.result&&r.result.success){toast('已鉴定',4000);await load();detailAfter(id)}else toast('鉴定失败：'+errText(r),6000)}
