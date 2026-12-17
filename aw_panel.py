@@ -270,18 +270,24 @@ def daily_runs(acct, un=""):
     ts = [threading.Thread(target=f) for f in (ab, fg)]; [t.start() for t in ts]; [t.join(25) for t in ts]
     _DR[k] = (_t.time(), r); return r
 
-def market(acct):
-    c, mine = api(acct, "GET", "/world/market/mine")
+def market(acct, un=""):  # 2026-12-17 派出英雄的挂单和成交各自独立
+    c, mine = api(acct, "GET", "/world/market/mine" + ("?unit=" + un if un else ""))
+    seller = acct
+    if un:
+        c1, d1 = api(acct, "GET", "/world/me?unit=" + un); seller = ((d1 or {}).get("me") or {}).get("name") or ""
+        if not seller: seller = next((l.get("seller") for l in (mine.get("listings") or []) if l.get("seller")), "")
+        if not seller: return {"listings": mine.get("listings", []), "bids": mine.get("bids", []), "trades": [], "seller": ""}
+    acct_q = seller
     trades, before = [], None
     for _ in range(3):  # 最近 150 笔成交
-        q = "/world/market/trades?seller=" + acct + ("&before=%s" % before if before else "")
+        q = "/world/market/trades?seller=" + urllib.parse.quote(acct_q) + ("&before=%s" % before if before else "")
         c2, t = api(acct, "GET", q)
         if c2 != 200: break
         trades += t.get("trades", [])
         before = t.get("next_before")
         if not before or len(t.get("trades", [])) < 50: break
-    trades = [t for t in trades if t.get("seller") == acct]
-    return {"listings": mine.get("listings", []), "bids": mine.get("bids", []), "trades": trades}
+    trades = [t for t in trades if t.get("seller") == acct_q]
+    return {"listings": mine.get("listings", []), "bids": mine.get("bids", []), "trades": trades, "seller": seller}
 
 FAILS = {}
 LOCKED = "<meta charset=utf-8><p style='font-family:sans-serif;padding:30px'>密码错误次数过多，请 15 分钟后再试。</p>"
@@ -367,7 +373,7 @@ class H(BaseHTTPRequestHandler):
                 x = us.get(h.get("hero")) or {}; h["level_hero"] = x.get("level"); h["grade"] = gr.get(h.get("hero")); h["main"] = h.get("hero") == mh; h["unit"] = bool(x)
             d["main_hero"] = mh; d["in_camp"] = m.get("ring") == "camp"; d["ring"] = m.get("ring")
             return self.send(200, d)
-        if u.path == "/api/market": return self.send(200, market(acct))
+        if u.path == "/api/market": un = (q.get("unit") or [""])[0]; return self.send(200, market(acct, un if un.isdigit() else ""))
         if u.path == "/api/units":
             c, d = api(acct, "GET", "/world/me")
             if c != 200: return self.send(c or 502, d)
@@ -843,7 +849,7 @@ async function init(){const a=await j('/api/accts');$('tabs').innerHTML=a.accts.
 function pick(a){ACCT=a;UNIT=null;ABK=null;if($('abp')&&$('abp').style.display=='flex')setTimeout(loadAbp,0);if(typeof ABKOPEN!="undefined"&&ABKOPEN)setTimeout(loadAbk,0);document.querySelectorAll('.tab').forEach(e=>e.classList.toggle('on',e.id=='t_'+a));load();loadUnits()}
 function pickUnit(u){UNIT=u;document.querySelectorAll('.ut').forEach(e=>e.classList.toggle('on',e.dataset.u==String(u||'')));load()}
 const SQ=()=>'/api/state?acct='+ACCT+(UNIT?'&unit='+UNIT:'');
-async function load(){$('upd').textContent='加载中…';const [s,m,st]=await Promise.all([j(SQ()),j('/api/market?acct='+ACCT),j('/api/stores?acct='+ACCT)]);ST=s;MK=m;STO=st;if(!UNIT)setTimeout(loadAk,0);setTimeout(gsLoad,0);
+async function load(){$('upd').textContent='加载中…';const [s,m,st]=await Promise.all([j(SQ()),j('/api/market?acct='+ACCT+(UNIT?'&unit='+UNIT:'')),j('/api/stores?acct='+ACCT)]);ST=s;MK=m;STO=st;if(!UNIT)setTimeout(loadAk,0);setTimeout(gsLoad,0);
  CUR={};(s.currencies||[]).forEach(c=>CUR[c.currency]=c.name_zh);render();$('upd').textContent='更新于 '+new Date().toLocaleTimeString()}
 async function refreshState(){ST=await j(SQ());render();if(!UNIT)loadAk();gsLoad()}
 function stat(it){let a=[];if(it.damage)a.push('伤害 '+it.damage);if(it.armor)a.push('护甲 '+it.armor);if(it.range)a.push('射程 '+it.range);return a.join(' · ')}
@@ -990,7 +996,7 @@ function renderMarket(){const m=MK||{};const L=m.listings||[],T=m.trades||[];
  const gross=T.reduce((a,t)=>a+(t.total||0),0),fee=T.reduce((a,t)=>a+(t.fee||0),0);
  const sold={};T.forEach(t=>{const k=t.item?'#'+t.item.id:t.goods;sold[k]=(sold[k]||0)+t.qty});
  let day=0;const now=Date.now();
- $('mkt_sum').textContent=`挂单 ${L.length} 个 · 最近成交 ${T.length} 笔 · 毛收入 ${gross} 币 · 手续费 ${fee} · 净收入 ${gross-fee} 币`;
+ $('mkt_sum').textContent=`${UNIT&&m.seller?m.seller+' · ':''}挂单 ${L.length} 个 · 最近成交 ${T.length} 笔 · 毛收入 ${gross} 币 · 手续费 ${fee} · 净收入 ${gross-fee} 币`;
  let h=`<div class=tw><table><tr><th>挂单商品</th><th>单价</th><th>剩余</th><th>已卖（最近）</th><th>剩余总价</th><th>到期</th><th></th></tr>`;
  h+=L.map(l=>{const k=l.item?'#'+l.item.id:l.goods;const each=l.price_each!=null?l.price_each:l.price;const rem=l.qty||1;
   return `<tr><td>${itemName(l)}</td><td>${each}</td><td>${rem}</td><td>${sold[k]||0}</td><td>${l.item?l.price:Math.round(rem*each*100)/100}</td><td class=dim>${(l.expires_at||'').replace(/ CST.*/,'')}</td>
